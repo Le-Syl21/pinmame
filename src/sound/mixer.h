@@ -99,6 +99,15 @@ void mixer_play_streamed_sample_16(const int channel, const INT16 *data, int len
 int mixer_samples_this_frame(void);
 void mixer_set_float_output(int enable);
 const float *mixer_float_buffer(void);
+
+/* A tap on what the sound chips hand to the mixer, before the channel's volume and any resampling: every
+   block of samples of a streamed channel (INT16, or float when is_float), with the block's frequency and
+   the volume the mixer applies to it on each side (volume * mixing level << gain, where 100*100 is unity;
+   0 on a side the channel does not play on, and with the sound disabled). A channel that is told to play
+   a sample by itself (mixer_play_sample, mixer_play_sample_16) has no stream of blocks: the tap gets that
+   call with data NULL and len 0. NULL (the default) = no tap */
+typedef void (*mixer_tap_callback)(int channel, const void *data, int len, int is_float, double freq, int left_volume, int right_volume);
+void mixer_set_tap(mixer_tap_callback tap);
 int mixer_need_samples_this_frame(const int channel, const double freq);
 
 /* private functions for user interface only - don't call them from drivers! */

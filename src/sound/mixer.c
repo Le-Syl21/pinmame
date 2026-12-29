@@ -1332,6 +1332,35 @@ void mixer_write_config(mame_file *f)
 
 
 /***************************************************************************
+	mixer_set_tap
+***************************************************************************/
+
+static mixer_tap_callback mixer_tap;
+
+void mixer_set_tap(mixer_tap_callback tap)
+{
+	mixer_tap = tap;
+}
+
+/* hands the tap a block of the channel (or with data NULL its call to play a sample by itself), with the
+   volume the mixer applies on each side */
+static void mixer_tap_channel(const struct mixer_channel_data * const channel, const void *data, const int len, const double freq)
+{
+	int left = 0, right = 0;
+
+	if (mixer_sound_enabled) {
+		left  = (int)(channel->left_volume  * channel->mixing_level) << channel->gain;
+		right = (int)(channel->right_volume * channel->mixing_level) << channel->gain;
+	}
+	if (!is_stereo || channel->pan == MIXER_PAN_LEFT)
+		right = 0;
+	else if (channel->pan == MIXER_PAN_RIGHT)
+		left = 0;
+	mixer_tap((int)(channel - mixer_channel), data, len, channel->is_float, freq, left, right);
+}
+
+
+/***************************************************************************
 	mixer_play_streamed_sample_16
 ***************************************************************************/
 
@@ -1346,6 +1375,9 @@ void mixer_play_streamed_sample_16(const int ch, const INT16 *data, int len, con
 	if (Machine->sample_rate == 0)
 		return;
 	channel->is_stream = 1;
+
+	if (mixer_tap && len > 0)
+		mixer_tap_channel(channel, data, len, freq);
 
 	profiler_mark(PROFILER_MIXER);
 
@@ -1423,6 +1455,9 @@ void mixer_play_sample(const int ch, const INT8 * const data, const int len, con
 	if (Machine->sample_rate == 0 || channel->is_stream)
 		return;
 
+	if (mixer_tap)
+		mixer_tap_channel(channel, NULL, 0, freq);
+
 	/* update the state of this channel */
 	mixer_update_channel(channel, sound_scalebufferpos(samples_this_frame));
 
@@ -1451,6 +1486,9 @@ void mixer_play_sample_16(const int ch, const INT16 * const data, const int len,
 	/* skip if sound is off, or if this channel is a stream */
 	if (Machine->sample_rate == 0 || channel->is_stream)
 		return;
+
+	if (mixer_tap)
+		mixer_tap_channel(channel, NULL, 0, freq);
 
 	/* update the state of this channel */
 	mixer_update_channel(channel, sound_scalebufferpos(samples_this_frame));
