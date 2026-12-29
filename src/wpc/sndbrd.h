@@ -24,6 +24,11 @@ void sndbrd_setManCmd(int board, WRITE_HANDLER((*manCmd)));
 void sndbrd_logData(int board, int mode);
 int sndbrd_getLogData(int board);
 void sndbrd_manCmd(int board, int cmd);
+/* pmoptions.factory_volume_max (see sndbrd.c): gives the game its own master volume back while paused,
+   and whether the option acts on a sound board of the running game */
+void sndbrd_factory_volume_max_pause(int paused);
+int sndbrd_factory_volume_max_paused(void);
+int sndbrd_factory_volume_max_applies(void);
 extern void sndbrd_0_init(int brdType, int cpuNo, UINT8 *romRegion,
                           WRITE_HANDLER((*data_cb)),WRITE_HANDLER((*ctrl_cb)));
 extern void sndbrd_1_init(int brdType, int cpuNo, UINT8 *romRegion,

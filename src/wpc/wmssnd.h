@@ -339,6 +339,11 @@ extern void   dcs_p2k_status_w(UINT16 data);
 extern void   dcs_p2k_echo_w(UINT8 data);
 extern UINT8  dcs_p2k_echo_r(void);
 
+/*-- pmoptions.factory_volume_max (see sndbrd.c): the master volume byte the game sent to a DCS board
+     (Pinball 2000: the high byte of its word), the one the board got in its place, and the one it gets
+     when the option is not paused. game < 0: none, or a mute --*/
+extern void dcs_masterVolume(int game, int board, int max);
+
 #define DCS_STDREG(size) \
    SOUNDREGION(ADSP2100_SIZE, DCS_CPUREGION) \
    SOUNDREGION(0x1000*2,      DCS_BANKREGION) \

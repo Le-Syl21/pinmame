@@ -40,6 +40,7 @@ extern "C" {
 #include "audit.h"
 #include "mech.h"
 #include "snd_cmd.h"
+#include "sndbrd.h"
 #include "memory.h"
 
 extern int throttle;
@@ -295,6 +296,7 @@ static struct MsgLocals
    unsigned int onAudioUpdateId;
    unsigned int nAudioChannels;
    std::unique_ptr<AudioUpdateMsg> audioUpdate;
+   uint32_t audioSrcResId = 0; // the audio source of the running game, see SetupMsgApiAudioStreaming
    std::unique_ptr<PinballPlugin::Controller::CtrlItemProvider<AudioSrcId>> audioProvider;
 
    unsigned int onDmdCmdId;
@@ -779,7 +781,7 @@ extern "C" int osd_update_audio_stream(INT16* p_buffer)
       // Data are only valid in the context of the call, we need to copy the data to feed them on the message thread.
       AudioUpdateMsg* audioUpdate = new AudioUpdateMsg();
       audioUpdate->volume = 1.0f;
-      audioUpdate->sourceId = { msgLocals.endpointId, 0 }; // Source is always tied to endpoint
+      audioUpdate->sourceId = { msgLocals.endpointId, msgLocals.audioSrcResId }; // Source is always tied to endpoint
       audioUpdate->streamId = { msgLocals.endpointId, 0 }; // Single stream source
       audioUpdate->channelFormat = (msgLocals.nAudioChannels == 1) ? CTLPI_AUDIO_FORMAT_CHANNEL_MONO : CTLPI_AUDIO_FORMAT_CHANNEL_STEREO;
       audioUpdate->sampleFormat = isFloat ? CTLPI_AUDIO_FORMAT_SAMPLE_FLOAT : CTLPI_AUDIO_FORMAT_SAMPLE_INT16;
@@ -1562,6 +1564,24 @@ PINMAMEAPI int PinmameGetFactoryVolumeMax()
 PINMAMEAPI void PinmameSetFactoryVolumeMax(const int factoryVolumeMax)
 {
 	pmoptions.factory_volume_max = factoryVolumeMax ? 1 : 0;
+}
+
+/******************************************************
+ * PinmamePauseFactoryVolumeMax
+ ******************************************************/
+
+PINMAMEAPI void PinmamePauseFactoryVolumeMax(const int paused)
+{
+	sndbrd_factory_volume_max_pause(paused);
+}
+
+/******************************************************
+ * PinmameIsFactoryVolumeMaxActive
+ ******************************************************/
+
+PINMAMEAPI int PinmameIsFactoryVolumeMaxActive()
+{
+	return (_isRunning == 1 && sndbrd_factory_volume_max_applies() && !sndbrd_factory_volume_max_paused()) ? 1 : 0;
 }
 
 /******************************************************
@@ -3348,7 +3368,13 @@ static void SetupMsgApiAudioStreaming()
    msgLocals.onAudioUpdateId = msgLocals.msgApi->GetMsgID(CTLPI_NAMESPACE, CTLPI_AUDIO_ON_UPDATE_MSG);
 
    msgLocals.audioProvider = std::make_unique<PinballPlugin::Controller::CtrlItemProvider<AudioSrcId>>(msgLocals.msgApi, msgLocals.endpointId, CTLPI_AUDIO_GET_SRC_MSG, CTLPI_AUDIO_ON_SRC_CHG_MSG);
-   msgLocals.audioProvider->SetItem({ .id = { msgLocals.endpointId, 0 }, .overrideId = { 0, 0 }, .name = "PinMAME", .desc = "PinMAME audio stream", .target = CTLPI_AUDIO_TARGET_BACKGLASS });
+   // A sound board at its loudest volume instead of the game's (factory_volume_max) is another source, some 11 to 33 dB
+   // louder: a host that keeps a level per source (a mixer, a loudness measurement) must not take one for the other
+   msgLocals.audioSrcResId = sndbrd_factory_volume_max_applies() ? 1 : 0;
+   if (msgLocals.audioSrcResId)
+      msgLocals.audioProvider->SetItem({ .id = { msgLocals.endpointId, msgLocals.audioSrcResId }, .overrideId = { 0, 0 }, .name = "PinMAME (factory volume max)", .desc = "PinMAME audio stream, sound board at its loudest volume", .target = CTLPI_AUDIO_TARGET_BACKGLASS });
+   else
+      msgLocals.audioProvider->SetItem({ .id = { msgLocals.endpointId, 0 }, .overrideId = { 0, 0 }, .name = "PinMAME", .desc = "PinMAME audio stream", .target = CTLPI_AUDIO_TARGET_BACKGLASS });
 }
 
 
@@ -3401,7 +3427,7 @@ static void ReleaseMsgApi()
    msgLocals.controllerProvider = nullptr;
 
    AudioUpdateMsg audioStreamStop {};
-   audioStreamStop.sourceId = { msgLocals.endpointId, 0 };
+   audioStreamStop.sourceId = { msgLocals.endpointId, msgLocals.audioSrcResId };
    audioStreamStop.streamId = { msgLocals.endpointId, 0 };
    msgLocals.msgApi->BroadcastMsg(msgLocals.endpointId, msgLocals.onAudioUpdateId, &audioStreamStop); // End of stream
    msgLocals.audioProvider = nullptr;

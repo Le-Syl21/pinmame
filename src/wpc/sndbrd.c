@@ -4,6 +4,7 @@
 #  include "core.h"
 #  include "snd_cmd.h"
 #  include "sndbrd.h"
+#  include "wmssnd.h"
 #  define SNDBRDINTF(name) extern const struct sndbrdIntf name##Intf;
 #  include "sndbrd.c"
 #  undef SNDBRDINTF
@@ -27,7 +28,7 @@ static struct intfData {
   int dataLogged; // a data write was logged (SND_CMD_DATA): the game's sound commands come through sndbrd_data_w
   int inManCmd; // in sndbrd_manCmd's call of the board's manCmd_w
   int manCmdLogged; // ... and that logged the command already (through sndbrd_data_w)
-  int volState, volByte; // where the data stream is in a master volume command, and the game's volume byte (sndbrd_factory_volume_max)
+  int volState, volByte, volSent; // where the data stream is in a master volume command, the game's volume byte and the one sent in its place (sndbrd_factory_volume_max)
 } intf[2];
 
 /* The interface that drives the board now: its own one, or with the sound off its
@@ -118,7 +119,38 @@ void sndbrd_diag(int board, int button) {
   - Pinball 2000 sends 16-bit words, not through here: see dcs_p2k_data_w (wmssnd.c).
   Left alone: the boards whose volume is the mixer's own level (WPCS), which lose nothing,
   the Data East boards (a pot on the board), and the Whitestar boards with an AT91
-  (SNDBRD_DE3S), which take the same FE xx but were not looked at. */
+  (SNDBRD_DE3S), which take the same FE xx but were not looked at.
+  The option is read when the game starts. A host that stops setting the level during the
+  game pauses it (sndbrd_factory_volume_max_pause): the game's volume commands then go
+  through as they are, and are still followed, so the game's own volume is back.
+  A pause, or its end, reaches the board with the game's next volume command. A Whitestar
+  game keeps sending its own (every 0.5 s: apollo13 and xfiles, in attract mode). A DCS
+  or Pinball 2000 game sends one at boot and when its volume setting changes: until the
+  next one, the board keeps the volume it has and its output is scaled by what separates
+  it from the volume it should have (dcs_masterVolume, wmssnd.c), which the board's volume
+  law gives. */
+static volatile int fvmPaused;
+
+void sndbrd_factory_volume_max_pause(int paused) { fvmPaused = paused ? 1 : 0; }
+int sndbrd_factory_volume_max_paused(void) { return fvmPaused; }
+
+/* Whether the option is set and the running game has a sound board it acts on */
+int sndbrd_factory_volume_max_applies(void) {
+  int board;
+  if (!pmoptions.factory_volume_max) return 0;
+  for (board = 0; board < 2; board++) {
+    if (!intf[board].brdIntf) continue;
+    switch (intf[board].type) {
+      case SNDBRD_DCS: case SNDBRD_DCSB: case SNDBRD_DCS95: case SNDBRD_DCSP2K:
+        return 1;
+      case SNDBRD_DE2S:
+        if (core_gameData->gen & GEN_ALLWS) return 1;
+        break;
+    }
+  }
+  return 0;
+}
+
 static int sndbrd_factory_volume_max(int board, int data) {
   struct intfData *i = &intf[board];
   const int byte = data & 0xff;
@@ -127,10 +159,14 @@ static int sndbrd_factory_volume_max(int board, int data) {
       switch (i->volState) {
         case 2: // the volume byte
           i->volState = 3; i->volByte = byte;
-          return (byte > 0x07) ? 0xef : data;
+          i->volSent = (byte > 0x07 && !fvmPaused) ? 0xef : byte;
+          return (i->volSent == byte) ? data : i->volSent;
         case 3: // its complement
           i->volState = 0;
-          return (i->volByte > 0x07 && byte == (~i->volByte & 0xff)) ? 0x10 : data;
+          if (byte != (~i->volByte & 0xff)) return data; // no master volume after all
+          if (i->volByte <= 0x07) { dcs_masterVolume(-1, -1, 0); return data; } // mute
+          dcs_masterVolume(i->volByte, i->volSent, 0xef);
+          return (i->volSent == i->volByte) ? data : (~i->volSent & 0xff);
         case 1:
           if (byte == 0xaa) { i->volState = 2; break; }
           /* fall through */
@@ -142,7 +178,7 @@ static int sndbrd_factory_volume_max(int board, int data) {
       if (core_gameData->gen & GEN_ALLWS) {
         const int isVolume = i->volState && byte >= 0x10 && byte <= 0x2e;
         i->volState = (byte == 0xfe);
-        if (isVolume) return 0x11;
+        if (isVolume && !fvmPaused) return 0x11;
       }
       break;
   }
