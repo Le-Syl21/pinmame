@@ -1464,6 +1464,7 @@ static struct {
     /*-- host command queue; the DSP acks one at a time --*/
     UINT16  cmdQueue[P2K_CMD_QUEUE_SIZE];
     int     cmdIn, cmdOut;
+    int     volumeNext;   /* the last host word was 55AA: the next one is the master volume (pmoptions.factory_volume_max) */
     /*-- HLE of the DSP-side boot-block receive loop (host command 0x000e) --*/
     int     xferState;    /* 0 = idle, 1 = receiving payload, 2 = awaiting repeat */
     UINT16  xferCmd;      /* the command word that opened the transfer */
@@ -2570,6 +2571,15 @@ void dcs_p2k_data_w(UINT16 data) {
 #endif
   if (p2k_preprocess_write(data)) return; /* consumed by the boot-block HLE */
   if (dcslocals.p2k.xferState == 0 && !dcslocals.p2k.logSkip) p2k_logRequest(data);
+  /* pmoptions.factory_volume_max (see sndbrd.c): the master volume the game sends, 55AA vv~vv
+     (vv = level * 8, FF for 31), becomes A05F, level 20, the loudest at which the sounds do not
+     clip (FF clips most of them); 0 still mutes. The sound commander's words are left alone,
+     as on the other boards */
+  if (dcslocals.p2k.xferState == 0 && !dcslocals.p2k.logSkip) {
+    if (pmoptions.factory_volume_max && dcslocals.p2k.volumeNext && (data >> 8) != 0 && (data >> 8) == (~data & 0xff))
+      data = 0xa05f;
+    dcslocals.p2k.volumeNext = (data == 0x55aa);
+  }
   dcslocals.p2k.state = 0;                /* command sent */
   p2k_enqueue(data);
   p2k_pumpQueue();

@@ -27,6 +27,7 @@ static struct intfData {
   int dataLogged; // a data write was logged (SND_CMD_DATA): the game's sound commands come through sndbrd_data_w
   int inManCmd; // in sndbrd_manCmd's call of the board's manCmd_w
   int manCmdLogged; // ... and that logged the command already (through sndbrd_data_w)
+  int volState, volByte; // where the data stream is in a master volume command, and the game's volume byte (sndbrd_factory_volume_max)
 } intf[2];
 
 /* The interface that drives the board now: its own one, or with the sound off its
@@ -47,6 +48,7 @@ void sndbrd_init(int brdNo, int brdType, int cpuNo, UINT8 *romRegion,
   i->dataLogged = 0;
   i->inManCmd = 0;
   i->manCmd = NULL;
+  i->volState = 0;
 #if HAS_SAMPLES
   if ((brdType != SNDBRD_NONE) &&
       ((b->flags & SNDBRD_NOTSOUND) ||
@@ -91,6 +93,62 @@ void sndbrd_diag(int board, int button) {
     b->diag(button);
 }
 
+/*-- pmoptions.factory_volume_max --
+  A board with a master volume of its own applies it before its 16-bit output (the ADSP
+  program of a DCS board, the BSMT2000 of a Whitestar board), so a quiet setting leaves
+  that output few of its 16 bits. Apollo 13 at its factory volume (level 3 of 31) peaks at
+  about 150 of 32768, and what the cut to 16 bits drops is 35 dB under the sound; at
+  level 30 it is 68 dB under it (counted in bsmt2000.c's high level emulation, on its
+  sounds 1E and 01). A host that turns the sound up afterwards turns that up too.
+  With the option, the master volume the game sends is replaced on its way to the board
+  by the loudest one at which the family's sounds do not clip, apart from single clicks
+  (measured with rom2altsound: afm_113b, cv_20h and mm_109c, swep1_130, apollo13 and
+  xfiles), and the host is expected to set the level itself (VPX's Loudness does). The game's volume
+  setting then no longer changes the level; a volume of 0 still mutes. The sound command
+  log (AltSound, plugins) gets the game's own bytes, and what the sound commander sends
+  (sndbrd_manCmd) is left alone.
+  - DCS: 55 AA vv ~vv (vv = level * 8 + 7), vv becomes EF (level 29 of 31). The bytes are
+    matched where they come, without the board's pairing into words: a sound whose
+    number ends in 55 (afm_113b has 0155, 0355 and 0455) followed by a word AAxx would be
+    taken for it, but the sound numbers stay far below AA00 (afm_113b: 0001 to 0469). A
+    4th byte that is not the 3rd one's complement is left as it is, and the board drops
+    the command as it would have dropped the game's.
+  - Whitestar: FE xx (xx = 10, the loudest, to 2F, silent), which FD completes: xx becomes
+    11 (level 30 of 31).
+  - Pinball 2000 sends 16-bit words, not through here: see dcs_p2k_data_w (wmssnd.c).
+  Left alone: the boards whose volume is the mixer's own level (WPCS), which lose nothing,
+  the Data East boards (a pot on the board), and the Whitestar boards with an AT91
+  (SNDBRD_DE3S), which take the same FE xx but were not looked at. */
+static int sndbrd_factory_volume_max(int board, int data) {
+  struct intfData *i = &intf[board];
+  const int byte = data & 0xff;
+  switch (i->type) {
+    case SNDBRD_DCS: case SNDBRD_DCSB: case SNDBRD_DCS95:
+      switch (i->volState) {
+        case 2: // the volume byte
+          i->volState = 3; i->volByte = byte;
+          return (byte > 0x07) ? 0xef : data;
+        case 3: // its complement
+          i->volState = 0;
+          return (i->volByte > 0x07 && byte == (~i->volByte & 0xff)) ? 0x10 : data;
+        case 1:
+          if (byte == 0xaa) { i->volState = 2; break; }
+          /* fall through */
+        default:
+          i->volState = (byte == 0x55);
+      }
+      break;
+    case SNDBRD_DE2S:
+      if (core_gameData->gen & GEN_ALLWS) {
+        const int isVolume = i->volState && byte >= 0x10 && byte <= 0x2e;
+        i->volState = (byte == 0xfe);
+        if (isVolume) return 0x11;
+      }
+      break;
+  }
+  return data;
+}
+
 void sndbrd_data_w(int board, int data) {
   const struct sndbrdIntf *b = intf[board].brdIntf;
   if(b && (b->flags & SNDBRD_NOTSOUND)==0) {
@@ -113,6 +171,8 @@ void sndbrd_data_w(int board, int data) {
     if((b->flags & SNDBRD_NOTSOUND)==0)
       snd_cmd_log(board, data);
 #endif
+    if (pmoptions.factory_volume_max && b == intf[board].brdIntf)
+      data = sndbrd_factory_volume_max(board, data);
     if (b->flags & SNDBRD_NODATASYNC)
       b->data_w(board, data);
     else
