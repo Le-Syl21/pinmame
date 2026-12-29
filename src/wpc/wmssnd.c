@@ -1434,52 +1434,19 @@ static struct {
 } dcs_dac;
 
 /*-- pmoptions.factory_volume_max (see sndbrd.c) --
-  The game sends its master volume at boot and when its setting changes, not all the time. When the
-  option gets paused during the game, or the pause ends, the board therefore keeps the volume it has,
-  and its output is scaled here by what separates that volume from the one it should have, until the
-  game's next volume command gives the board the right one again.
+  The board is given its loudest master volume in place of the game's, and its stream is brought back
+  to the game's volume in the mixer, whose mix is in float: the level is the one the game asked for,
+  and what the board's 16-bit output carries of the sound is what it carries at its loudest volume.
   The board's master volume is exponential: one step of the volume byte is a factor of 0.981201
   (-0.165 dB), as PinMAME's AltSound has it too. Measured with rom2altsound on ten sounds per game,
   within 0.05 dB of it each time: sttng_l7 (WPC DCS), corv_21 (WPC-S) and mm_109c (WPC-95) at EF,
   A7, 67 and 27 against FF; rfm_260 (Pinball 2000) at E0, C0, 80, 60 and 40 against A0, swep1_130
   at C0 and 80. */
 #define DCS_VOLUME_STEP 0.981201
-static struct {
-  int game, board, max; // see dcs_masterVolume
-  float gain;           // what the output is scaled by now
-} dcsvol;
-
-void dcs_masterVolume(int game, int board, int max) {
-  dcsvol.game = game; dcsvol.board = board; dcsvol.max = max;
-}
-
-/* What the output has to be scaled by: 1 as long as the board has the volume it should have */
-static float dcs_volTarget(void) {
-  int wanted;
-  if (!pmoptions.factory_volume_max || dcsvol.game < 0) return 1.f;
-  wanted = sndbrd_factory_volume_max_paused() ? dcsvol.game : dcsvol.max;
-  return (wanted == dcsvol.board) ? 1.f : (float)pow(DCS_VOLUME_STEP, dcsvol.board - wanted);
-}
-
-/* Scales a block of the DAC's samples (right: the other channel of a stereo board, else NULL). A new
-   scale is reached over the block, about a frame, instead of stepping to it */
-static void dcs_volScale(INT16 *left, INT16 *right, int length, int isFloat) {
-  const float from = dcsvol.gain, to = dcs_volTarget();
-  int ii, ch;
-  if ((from == 1.f && to == 1.f) || length <= 0) return;
-  for (ii = 0; ii < length; ii++) {
-    const float g = from + (to - from) * (float)(ii + 1) / (float)length;
-    if (isFloat)
-      ((float*)left)[ii] *= g;
-    else for (ch = 0; ch < 2; ch++) {
-      INT16 * const buffer = ch ? right : left;
-      if (buffer) {
-        const float v = (float)buffer[ii] * g;
-        buffer[ii] = (v >= 32767.f) ? 32767 : (v <= -32768.f) ? -32768 : (INT16)(v < 0.f ? v - .5f : v + .5f);
-      }
-    }
-  }
-  dcsvol.gain = to;
+void dcs_masterVolume(int game, int board) {
+  const float scale = (game < 0) ? 1.f : (float)pow(DCS_VOLUME_STEP, board - game);
+  mixer_set_scale(dcs_dac.stream, scale);
+  if (dcs_dac.stereo) mixer_set_scale(dcs_dac.stream + 1, scale);
 }
 
 static struct {
@@ -2384,7 +2351,6 @@ static int dcs_custStart(const struct MachineSound *msound) {
 
   /*-- clear DAC data --*/
   memset(&dcs_dac,0,sizeof(dcs_dac));
-  dcsvol.game = dcsvol.board = -1; dcsvol.gain = 1.f;
 
   /*-- allocate a DAC stream --*/
   dcs_dac.stream = stream_init_float("DCS DAC", 100, DCS_DEFAULT_SAMPLE_RATE, 0, dcs_dacUpdate,
@@ -2464,7 +2430,6 @@ static int p2k_custStart(const struct MachineSound *msound) {
 
   memset(&dcs_dac, 0, sizeof(dcs_dac));
   dcs_dac.stereo = 1;
-  dcsvol.game = dcsvol.board = -1; dcsvol.gain = 1.f;
 
   dcs_dac.stream = stream_init_multi_float(2, names, mixlevels,
                                            DCS_DEFAULT_SAMPLE_RATE, 0,
@@ -2522,7 +2487,6 @@ static void dcs_dacUpdateStereo(int num, INT16 **buffer, int length)
       buffer[1][ii] = dcs_dac.status ? dcs_dac.buffer2[last] : 0;
     }
   }
-  dcs_volScale(buffer[0], buffer[1], length, 0);
 }
 
 
@@ -2579,11 +2543,6 @@ static void dcs_dacUpdate(int num, INT16 *buffer, int length)
       buffer[ii] = dcs_dac.buffer[(dcs_dac.sOut - 1) & DCS_BUFFER_MASK];
 #endif
     }
-#ifdef DCS_LOWPASS
-    dcs_volScale(buffer, NULL, length, 1);
-#else
-    dcs_volScale(buffer, NULL, length, 0);
-#endif
 }
 
 /*-------------------
@@ -2631,14 +2590,12 @@ void dcs_p2k_data_w(UINT16 data) {
   if (dcslocals.p2k.xferState == 0 && !dcslocals.p2k.logSkip) p2k_logRequest(data);
   /* pmoptions.factory_volume_max (see sndbrd.c): the master volume the game sends, 55AA vv~vv
      (vv = level * 8, FF for 31), becomes A05F, level 20, the loudest at which the sounds do not
-     clip (FF clips most of them); 0 still mutes. The sound commander's words are left alone,
-     as on the other boards */
+     clip (FF clips most of them), and the stream is scaled back to the game's; 0 still mutes.
+     The sound commander's words are left alone, as on the other boards */
   if (dcslocals.p2k.xferState == 0 && !dcslocals.p2k.logSkip) {
     if (pmoptions.factory_volume_max && dcslocals.p2k.volumeNext && (data >> 8) == (~data & 0xff)) {
       const int game = data >> 8;
-      if (game != 0 && !sndbrd_factory_volume_max_paused())
-        data = 0xa05f;
-      if (game != 0) dcs_masterVolume(game, data >> 8, 0xa0); else dcs_masterVolume(-1, -1, 0);
+      if (game != 0) { data = 0xa05f; dcs_masterVolume(game, 0xa0); } else dcs_masterVolume(-1, -1);
     }
     dcslocals.p2k.volumeNext = (data == 0x55aa);
   }
@@ -2728,7 +2685,7 @@ static WRITE_HANDLER(dcs_ctrl_w) {
 #endif /* DCSIDLESKIP */
     // Reset is triggered on write so just pulse the line
     cpunum_set_reset_line(dcslocals.brdData.cpuNo, PULSE_LINE);
-    dcs_masterVolume(-1, -1, 0); // the board's volume is its own again, until the game sends one
+    dcs_masterVolume(-1, -1); // the board's volume is its own again, until the game sends one
     if (dcslocals.brdData.subType == DCS_SUBTYPE_P2K) {
       // a board reset also resets the SDRC ASIC, drops any queued commands and abandons a half-received boot block
       dcslocals.p2k.inputFull = dcslocals.p2k.outputFull = FALSE;
