@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <math.h>
 #include "driver.h"
 #include "cpu/m6800/m6800.h"
 #include "cpu/m6809/m6809.h"
